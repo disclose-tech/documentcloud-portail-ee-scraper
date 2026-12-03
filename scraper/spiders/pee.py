@@ -8,71 +8,11 @@ from scrapy.exceptions import CloseSpider
 from ..event_data import IGNORED_FILE_IDS
 from ..items import DocumentItem
 
-TARGETS = [
-    # Autorité Environnementale Ministre (CGDD)
-    {"authority": "Autorité Environnementale Ministre (CGDD)"},
-    # IGEDD
-    {"authority": "IGEDD"},
-    #
-    # Auvergne-Rhône-Alpes
-    {"authority": "Préfet", "region": "Auvergne-Rhône-Alpes"},
-    {"authority": "MRAe", "region": "Auvergne-Rhône-Alpes"},
-    # Bourgogne-Franche-Comté
-    {"authority": "Préfet", "region": "Bourgogne-Franche-Comté"},
-    {"authority": "MRAe", "region": "Bourgogne-Franche-Comté"},
-    # Bretagne
-    {"authority": "Préfet", "region": "Bretagne"},
-    {"authority": "MRAe", "region": "Bretagne"},
-    # Centre-Val de Loire
-    {"authority": "Préfet", "region": "Centre-Val de Loire"},
-    {"authority": "MRAe", "region": "Centre-Val de Loire"},
-    # # Corse
-    {"authority": "Préfet", "region": "Corse"},
-    {"authority": "MRAe", "region": "Corse"},
-    # Grand Est
-    {"authority": "Préfet", "region": "Grand Est"},
-    {"authority": "MRAe", "region": "Grand Est"},
-    # Guadeloupe
-    {"authority": "Préfet", "region": "Guadeloupe"},
-    {"authority": "MRAe", "region": "Guadeloupe"},
-    # Guyane
-    {"authority": "Préfet", "region": "Guyane"},
-    {"authority": "MRAe", "region": "Guyane"},
-    # Hauts-de-France
-    {"authority": "Préfet", "region": "Hauts-de-France"},
-    {"authority": "MRAe", "region": "Hauts-de-France"},
-    # Île-de-France
-    {"authority": "Préfet", "region": "Île-de-France"},
-    {"authority": "MRAe", "region": "Île-de-France"},
-    # # Normandie
-    {"authority": "Préfet", "region": "Normandie"},
-    {"authority": "MRAe", "region": "Normandie"},
-    # Nouvelle-Aquitaine
-    {"authority": "Préfet", "region": "Nouvelle-Aquitaine"},
-    {"authority": "MRAe", "region": "Nouvelle-Aquitaine"},
-    # Occitanie
-    {"authority": "Préfet", "region": "Occitanie"},
-    {"authority": "MRAe", "region": "Occitanie"},
-    # Pays de la Loire
-    {"authority": "Préfet", "region": "Pays de la Loire"},
-    {"authority": "MRAe", "region": "Pays de la Loire"},
-    # Provence-Alpes-Côte d'Azur
-    {"authority": "Préfet", "region": "Provence-Alpes-Côte d'Azur"},
-    {"authority": "MRAe", "region": "Provence-Alpes-Côte d'Azur"},
-    # Saint-Martin
-    {"authority": "Préfet", "region": "Saint-Martin"},
-    #
-    # MISSING :
-    #
-    # {"authority": "MRAe", "region": "Saint-Martin"},
-    # {"authority": "Préfet", "region": "Saint-Pierre-et-Miquelon"},
-    # {"authority": "MRAe", "region": "Saint-Pierre-et-Miquelon"},
-]
+# The unfiltered list holds every authority and region, and both of the site's tabs
+# ("Saisines en cours", "Avis et décisions"), which only add inProgress / closedDecision flags
+RESULTS_LIST_API_URL = "https://gatew-evaluation-environnementale.developpement-durable.gouv.fr/api/PublishedDocument/Get?start={start}&length={length}&descending_order_id=true"
 
-
-RESULTS_LIST_API_URL = "https://gatew-evaluation-environnementale.developpement-durable.gouv.fr/api/PublishedDocument/Get?start={start}&length={length}&descending_order_id=true&authority={authority}"
-
-RESULTS_LENGTH = 100
+RESULTS_LENGTH = 1000
 
 PROJECT_PAGE_API_URL = "https://gatew-evaluation-environnementale.developpement-durable.gouv.fr/api/PublishedDocument/GetByDocumentId?documentId={document_id}"
 
@@ -122,40 +62,20 @@ class PEESpider(scrapy.Spider):
 
     async def start(self):
 
-        requests = []
+        yield scrapy.Request(
+            RESULTS_LIST_API_URL.format(start=0, length=RESULTS_LENGTH),
+            cb_kwargs=dict(page=1),
+            callback=self.parse_results,
+        )
 
-        for target in TARGETS:
-
-            url = RESULTS_LIST_API_URL.format(
-                start=0,
-                length=RESULTS_LENGTH,
-                authority=target["authority"],
-                # region=target["region"],
-            )
-
-            if "region" in target and target["region"]:
-                url += f"&place={target['region']}"
-
-            self.logger.debug(f"Will fetch results from URL : {url}")
-
-            yield scrapy.Request(
-                url,
-                cb_kwargs=dict(
-                    authority=target["authority"],
-                    region=target["region"] if "region" in target else None,
-                    page=1,
-                ),
-                callback=self.parse_results,
-            )
-
-    def parse_results(self, response, authority, region, page):
+    def parse_results(self, response, page):
 
         self.check_upload_limit()
         self.check_time_limit()
 
         data = response.json()
         total = data["totalCount"]
-        self.logger.info(f"Parsing {authority}/{region}, page {page}")
+        self.logger.info(f"Parsing results page {page} ({total} dossiers)")
 
         # Yield a request per entry/project
         for project in data["data"]:
@@ -193,6 +113,14 @@ class PEESpider(scrapy.Spider):
                         already_fully_scraped = False
 
                 if not already_fully_scraped:
+                    # A duplicate listing row the portal left without a dossier page
+                    if doc_id is None:
+                        self.logger.warning(
+                            f"Skipping listing row {project['id']} ({project['authority']}): "
+                            f"unknown files but no documentId - {project['projectTitle']}"
+                        )
+                        continue
+
                     yield scrapy.Request(
                         url,
                         callback=self.parse_project_page,
@@ -203,14 +131,11 @@ class PEESpider(scrapy.Spider):
         if page * RESULTS_LENGTH < total:
 
             next_page_url = RESULTS_LIST_API_URL.format(
-                start=page * RESULTS_LENGTH,
-                length=RESULTS_LENGTH,
-                authority=authority,
-                region=region,
+                start=page * RESULTS_LENGTH, length=RESULTS_LENGTH
             )
             yield scrapy.Request(
                 next_page_url,
-                cb_kwargs=dict(authority=authority, region=region, page=page + 1),
+                cb_kwargs=dict(page=page + 1),
                 callback=self.parse_results,
             )
 

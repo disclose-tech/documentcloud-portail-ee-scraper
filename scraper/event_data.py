@@ -17,6 +17,20 @@ ARCHIVE_PATH = Path(__file__).parent.parent / "event_data" / "archive.json"
 # Files that should never be scraped
 IGNORED_FILE_IDS = {
     "142103",  # PDF > 500 MB, uploaded manually after resize
+    # Plouigneau docs on a listing row without documentId (dossier 26296),
+    # handled manually; 416188 duplicates 416185
+    "416177",
+    "416178",
+    "416179",
+    "416180",
+    "416181",
+    "416185",
+    "416188",
+    "416189",
+    # Rosses: listing row without documentId, byte-identical twins of 467375/467377/467379
+    "467376",
+    "467378",
+    "467380",
 }
 
 
